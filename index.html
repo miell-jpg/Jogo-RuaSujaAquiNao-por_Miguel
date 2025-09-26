@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Rua Suja — Jogo Top-View</title>
+  <style>
+    :root{font-family:system-ui,Segoe UI,Roboto,Arial;margin:0}
+    html,body{height:100%;background:#111;overflow:hidden}
+    #gameWrap{display:flex;align-items:center;justify-content:center;height:100vh;padding:20px;box-sizing:border-box}
+    canvas{background:linear-gradient(#5a5a5a,#444);box-shadow:0 8px 30px rgba(0,0,0,.6);border-radius:8px}
+    #hud{position:fixed;left:24px;top:24px;color:#fff;font-weight:600;filter:drop-shadow(0 2px 4px rgba(0,0,0,.6))}
+    #overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
+    .panel{background:rgba(0,0,0,.72);color:#fff;padding:28px;border-radius:12px;text-align:center;min-width:320px;pointer-events:auto}
+    .big{font-size:20px;margin-bottom:14px}
+    .controls{font-size:13px;color:#ddd;margin-top:8px}
+    #introText{position:fixed;top:-60px;left:50%;transform:translateX(-50%);color:#fff;font-size:22px;font-weight:bold;transition:top 0.8s ease;}
+    footer{position:fixed;right:24px;bottom:18px;color:#ddd;font-size:12px}
+  </style>
+</head>
+<body>
+  <div id="gameWrap">
+    <canvas id="c"></canvas>
+  </div>
+
+  <div id="hud">Lixos: <span id="count">0</span> / 100</div>
+  <div id="overlay"></div>
+  <div id="introText">Colete todo o lixo da rua</div>
+  <footer>Controles: setas ou WASD</footer>
+
+  <script>
+    const CANVAS_W = 900;
+    const CANVAS_H = 600;
+    const TRASH_COUNT = 100;
+    const PLAYER_RADIUS = 18;
+    const PLAYER_SPEED = 180;
+
+    const canvas = document.getElementById('c');
+    canvas.width = CANVAS_W;
+    canvas.height = CANVAS_H;
+    const ctx = canvas.getContext('2d');
+
+    let trash = [];
+    let keys = {};
+    let player = {x: CANVAS_W/2, y: CANVAS_H - 80, r: PLAYER_RADIUS, hands:[{x:0,y:0},{x:0,y:0}], danceTimer:0, happy:false};
+    let collected = 0;
+    const countEl = document.getElementById('count');
+    const overlay = document.getElementById('overlay');
+
+    function resetGame(){
+      trash = [];
+      collected = 0;
+      countEl.textContent = collected;
+      player.x = CANVAS_W/2;
+      player.y = CANVAS_H - 80;
+      player.danceTimer = 0;
+      player.happy = false;
+
+      for(let i=0;i<TRASH_COUNT;i++){
+        const margin = 30;
+        let x, y, tries = 0;
+        do{
+          x = margin + Math.random() * (CANVAS_W - margin*2);
+          y = margin + Math.random() * (CANVAS_H - margin*2);
+          tries++;
+        } while(distance(x,y,player.x,player.y) < 80 && tries < 30);
+
+        const rnd = Math.random();
+        let type;
+        if(rnd < 0.5) type = 0; // bola de papel
+        else if(rnd < 0.8) type = 1; // latinha
+        else type = 2; // sacola
+        trash.push({x,y,type,collected:false});
+      }
+      hideOverlay();
+    }
+
+    function distance(x1,y1,x2,y2){
+      const dx = x1-x2; const dy = y1-y2; return Math.sqrt(dx*dx + dy*dy);
+    }
+
+    window.addEventListener('keydown', e=>{ keys[e.key.toLowerCase()] = true; });
+    window.addEventListener('keyup', e=>{ keys[e.key.toLowerCase()] = false; });
+
+    let last = performance.now();
+    function loop(now){
+      const dt = Math.min(0.05, (now-last)/1000);
+      last = now;
+      update(dt);
+      render();
+      requestAnimationFrame(loop);
+    }
+
+    function update(dt){
+      let vx = 0, vy = 0;
+      if(keys['arrowup'] || keys['w']) vy -= 1;
+      if(keys['arrowdown'] || keys['s']) vy += 1;
+      if(keys['arrowleft'] || keys['a']) vx -= 1;
+      if(keys['arrowright'] || keys['d']) vx += 1;
+      if(vx !== 0 || vy !== 0){
+        const inv = 1/Math.hypot(vx,vy);
+        vx *= inv; vy *= inv;
+      }
+      player.x += vx * PLAYER_SPEED * dt;
+      player.y += vy * PLAYER_SPEED * dt;
+      player.x = Math.max(player.r + 6, Math.min(CANVAS_W - player.r - 6, player.x));
+      player.y = Math.max(player.r + 6, Math.min(CANVAS_H - player.r - 6, player.y));
+
+      for(let t of trash){
+        if(t.collected) continue;
+        let radius = (t.type===0?7:(t.type===1?8:10));
+        if(distance(player.x, player.y, t.x, t.y) <= player.r + radius){
+          t.collected = true; collected++; countEl.textContent = collected; playPickup();
+        }
+      }
+
+      if(collected >= TRASH_COUNT){ showWinScreen(); }
+
+      // mãos com gravidade
+      const targetLeft = {x: player.x - player.r - 10, y: player.y};
+      const targetRight = {x: player.x + player.r + 10, y: player.y};
+      for(let i=0;i<2;i++){
+        const hand = player.hands[i];
+        const target = i===0?targetLeft:targetRight;
+        hand.x += (target.x - hand.x) * 5 * dt;
+        hand.y += (target.y - hand.y) * 5 * dt;
+        if(vx===0 && vy===0){
+          hand.y += Math.sin(performance.now()/400 + i*2) * 0.5;
+        }
+      }
+
+      if(keys['f'] && player.danceTimer<=0){
+        player.danceTimer = 2;
+        player.happy = true;
+      }
+      if(player.danceTimer>0){
+        player.danceTimer -= dt;
+        if(player.danceTimer<=0) player.happy=false;
+      }
+    }
+
+    function render(){
+      ctx.clearRect(0,0,CANVAS_W,CANVAS_H);
+      ctx.fillStyle = '#333'; ctx.fillRect(0,0,CANVAS_W,CANVAS_H);
+      ctx.fillStyle = '#444'; ctx.fillRect(40,40,CANVAS_W-80,CANVAS_H-80);
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)'; ctx.lineWidth = 2; ctx.setLineDash([12,14]);
+      ctx.beginPath(); ctx.moveTo(CANVAS_W/2, 50); ctx.lineTo(CANVAS_W/2, CANVAS_H-50); ctx.stroke(); ctx.setLineDash([]);
+
+      for(let i=0;i<20;i++){
+        ctx.fillStyle = 'rgba(0,0,0,0.12)';
+        ctx.fillRect(60 + (i*47)% (CANVAS_W-120), 60 + (i*37)%(CANVAS_H-120), 6,2);
+      }
+
+      for(let t of trash){
+        if(t.collected) continue;
+        if(t.type === 0){
+          ctx.beginPath();
+          ctx.fillStyle = '#eee';
+          ctx.arc(t.x,t.y,7,0,Math.PI*2);
+          ctx.fill();
+          ctx.strokeStyle = '#ccc'; ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(t.x-4,t.y-2); ctx.lineTo(t.x+2,t.y+3); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(t.x+3,t.y-3); ctx.lineTo(t.x-2,t.y+4); ctx.stroke();
+        } else if(t.type === 1){
+          ctx.fillStyle = '#9aa0a6';
+          ctx.beginPath(); ctx.ellipse(t.x,t.y,8,10,0,0,Math.PI*2); ctx.fill();
+          ctx.strokeStyle = '#666'; ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(t.x-5,t.y-3); ctx.lineTo(t.x+5,t.y+2); ctx.stroke();
+        } else {
+          ctx.fillStyle = '#000';
+          ctx.beginPath(); ctx.rect(t.x-10,t.y-6,20,12);
+          ctx.fill();
+          ctx.strokeStyle = '#222'; ctx.strokeRect(t.x-10,t.y-6,20,12);
+          ctx.beginPath(); ctx.moveTo(t.x-8,t.y-2); ctx.lineTo(t.x+6,t.y+2); ctx.strokeStyle='#333'; ctx.stroke();
+        }
+      }
+
+      ctx.beginPath(); ctx.fillStyle = '#ffd400'; ctx.arc(player.x, player.y, player.r, 0, Math.PI*2); ctx.fill(); ctx.strokeStyle = '#b38c00'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = '#000';
+      ctx.beginPath(); ctx.arc(player.x-6, player.y-4, 2, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(player.x+6, player.y-4, 2, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath();
+      if(player.happy){ ctx.arc(player.x, player.y+5, 6, 0, Math.PI*2);} else { ctx.arc(player.x, player.y+5, 5, 0, Math.PI);} ctx.stroke();
+      for(let hand of player.hands){ ctx.beginPath(); ctx.arc(hand.x, hand.y, 6, 0, Math.PI*2); ctx.fillStyle = '#ffd400'; ctx.fill(); ctx.stroke(); }
+
+      if(player.danceTimer>0){
+        const bounce = Math.sin(performance.now()/120) * 4;
+        player.y += bounce*0.05;
+        player.hands[0].y -= Math.sin(performance.now()/200) * 2;
+        player.hands[1].y += Math.sin(performance.now()/200) * 2;
+      }
+
+      ctx.beginPath(); ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.ellipse(player.x+6, player.y+14, player.r+8, player.r/2+4, 0, 0, Math.PI*2); ctx.fill();
+    }
+
+    function showWinScreen(){
+      overlay.innerHTML = '';
+      const panel = document.createElement('div'); panel.className='panel';
+      const title = document.createElement('div'); title.className='big'; title.textContent = 'VOCÊ CONSEGUIU!';
+      const text = document.createElement('div'); text.style.marginBottom='12px'; text.textContent = 'Limpou sua rua e conscientizou seus amigos';
+      const txtR = document.createElement('div'); txtR.textContent = 'R - reiniciar jogo'; txtR.style.marginTop='8px';
+      const txtF = document.createElement('div'); txtF.textContent = 'F - ação especial';
+      panel.appendChild(title); panel.appendChild(text); panel.appendChild(txtR); panel.appendChild(txtF);
+      overlay.appendChild(panel);
+      overlay.style.pointerEvents='auto';
+    }
+
+    function hideOverlay(){ overlay.innerHTML=''; overlay.style.pointerEvents='none'; }
+
+    let audioCtx = null;
+    function playPickup(){
+      try{
+        if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.type='sine'; o.frequency.value = 820 + Math.random()*140;
+        g.gain.value = 0.0001;
+        o.connect(g); g.connect(audioCtx.destination);
+        const now = audioCtx.currentTime;
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.exponentialRampToValueAtTime(0.11, now + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+        o.start(now); o.stop(now + 0.22);
+      }catch(e){ }
+    }
+
+    resetGame();
+    requestAnimationFrame(loop);
+
+    // intro text animation
+    const introText = document.getElementById('introText');
+    setTimeout(()=>{ introText.style.top = '40px'; }, 200);
+    setTimeout(()=>{ introText.style.top = '-60px'; }, 1800);
+
+    window.addEventListener('keydown', e=>{
+      if(e.key.toLowerCase() === 'h'){
+        overlay.innerHTML='';
+        const p = document.createElement('div'); p.className='panel';
+        p.innerHTML = '<div class=\"big\">Como jogar</div><div class=\"controls\">Use as setas ou WASD para mover o emoji. Colete bolas de papel, latinhas e sacolas pretas. Ao coletar 100 itens, a tela de vitória aparece.</div><div style=\"margin-top:12px\"><button onclick=\"hideOverlay()\">Fechar</button></div>';
+        overlay.appendChild(p); overlay.style.pointerEvents='auto';
+      }
+      if(e.key.toLowerCase() === 'r' && overlay.innerHTML.includes('VOCÊ CONSEGUIU!')){
+        resetGame();
+      }
+    });
+  </script>
+</body>
+</html>
